@@ -1,5 +1,13 @@
 <?php
 use PHPUnit\Framework\TestCase;
+use BitWasp\Bitcoin\Exceptions\InvalidDerivationException;
+use BitWasp\Bitcoin\Key\Deterministic\HierarchicalKey;
+use BitWasp\Bitcoin\Key\Factory\HierarchicalKeyFactory;
+use BitWasp\Bitcoin\Network\NetworkFactory;
+use PayCryptoMe\WooCommerce\BitcoinAddressService;
+use PayCryptoMe\WooCommerce\BitcoinPaymentProcessor;
+use PayCryptoMe\WooCommerce\DbInstaller;
+use PayCryptoMe\WooCommerce\PayCryptoMeException;
 use PayCryptoMe\WooCommerce\PayCryptoMeDBStatementsService;
 
 // ABSPATH/__ fallbacks live in bootstrap.php / tests/_support/wp-helpers.php.
@@ -79,6 +87,17 @@ class FakeWPDBConcurrency
         return 1; // success
     }
 
+    public function delete($table, $where, $formats)
+    {
+        foreach ($this->inserted_rows as $key => $row) {
+            if ($row == $where) {
+                unset($this->inserted_rows[$key]);
+                return 1;
+            }
+        }
+        return 0;
+    }
+
     public function query($query)
     {
         $this->last_query = $query;
@@ -110,6 +129,98 @@ class ReserveDerivationConcurrencyTest extends TestCase
         $this->assertEquals(1, $wpdb->inserted_rows[0]['wallet_xpubkeys_id']);
         $this->assertEquals(0, $wpdb->inserted_rows[0]['derivation_index']);
         $this->assertEquals(1, $wpdb->inserted_rows[1]['derivation_index']);
+    }
+
+    /** @dataProvider child_failures */
+    public function test_checkout_recovers_at_the_expected_index_and_reuses_the_committed_order(bool $permanent, bool $start_empty = false)
+    {
+        global $wpdb;
+        // Exercise checkout before the admin upgrade hook has added the status column.
+        $GLOBALS['__options'][DbInstaller::VERSION_OPTION] = '2';
+        $db = $this->getMockBuilder(PayCryptoMeDBStatementsService::class)
+            ->onlyMethods(['get_wallet_xpubkey_id', 'get_by_order_id', 'insert_address'])
+            ->getMock();
+        $db->method('get_wallet_xpubkey_id')->willReturn(7);
+        if (!$start_empty) {
+            $this->assertSame(0, $db->reserve_derivation_index_for_wallet(7));
+        }
+        $payments = [];
+        $db->method('get_by_order_id')->willReturnCallback(
+            static function ($order) use (&$payments) { return $payments[$order] ?? null; }
+        );
+        $db->method('insert_address')->willReturnCallback(
+            static function ($order, $index, $address, $wallet) use (&$payments) {
+                $payments[$order] = ['derivation_index' => $index, 'payment_address' => $address];
+                return true;
+            }
+        );
+
+        $vector = json_decode(file_get_contents(__DIR__ . '/../../vectors/bitcoin_addresses.json'), true)[0];
+        $xpub = $vector['xpub'];
+        $branch = (new HierarchicalKeyFactory())->fromExtended($xpub, NetworkFactory::bitcoin())->deriveChild(0);
+        $attempted = [];
+        $chain = $this->createMock(HierarchicalKey::class);
+        $chain->method('getPublicKey')->willReturn($branch->getPublicKey());
+        $chain->method('toExtendedPublicKey')->willReturn($branch->toExtendedPublicKey(NetworkFactory::bitcoin()));
+        $chain->method('deriveChild')->willReturnCallback(static function ($index) use ($branch, &$attempted, $permanent) {
+            $attempted[] = $index;
+            if (!$permanent && count($attempted) === 1) {
+                throw new RuntimeException('Injected temporary failure');
+            }
+            if ($permanent && $index < 2) {
+                throw new InvalidDerivationException('Injected invalid child');
+            }
+            return $branch->deriveChild($index);
+        });
+        // Leave derivePath real so the identical fixture exercises the pre-fix processor as well.
+        $account = $this->getMockBuilder(HierarchicalKey::class)->disableOriginalConstructor()
+            ->onlyMethods(['getDepth', 'deriveChild'])->getMock();
+        $account->method('getDepth')->willReturn(3);
+        $account->method('deriveChild')->with(0)->willReturn($chain);
+        $factory = $this->createMock(HierarchicalKeyFactory::class);
+        $factory->method('fromExtended')->willReturn($account);
+
+        $gateway = $this->createMock(WC_Payment_Gateway::class);
+        $gateway->method('get_option')->willReturnCallback(
+            static fn ($key, $default = null) => $key === 'network_identifier' ? $xpub : $default
+        );
+        $processor = new BitcoinPaymentProcessor($gateway, new BitcoinAddressService($factory), $db);
+        $order = $this->createMock(WC_Order::class);
+        $order->method('get_id')->willReturn(42);
+        $results = [];
+        $checkout_count = $permanent ? 2 : 3;
+        for ($checkout = 0; $checkout < $checkout_count; ++$checkout) {
+            try {
+                $results[] = $processor->process($order, ['crypto_amount' => 1]);
+            } catch (PayCryptoMeException $error) {
+                // Collect both attempts: releasing the invalid reservation selected [1, 1].
+                $results[] = $error->getMessage();
+            }
+        }
+        $expected_index = $permanent ? 2 : 1;
+        $this->assertSame($start_empty ? [0, 1, 2] : [1, $expected_index], $attempted);
+        if (!$permanent) {
+            $this->assertStringContainsString('Injected temporary failure', array_shift($results));
+        }
+        $this->assertSame(range(0, $expected_index), array_column($wpdb->inserted_rows, 'derivation_index'));
+        $this->assertSame($expected_index, $payments[42]['derivation_index']);
+        $this->assertSame($vector['addresses'][$expected_index]['address'], $payments[42]['payment_address']);
+        foreach ($results as $result) {
+            $this->assertIsArray($result);
+            $this->assertSame($payments[42]['derivation_index'], $result['derivation_index']);
+            $this->assertSame($payments[42]['payment_address'], $result['payment_address']);
+        }
+        $this->assertSame($expected_index + 1, $db->reserve_derivation_index_for_wallet(7));
+        $this->assertSame(0, $db->reserve_derivation_index_for_wallet(8));
+    }
+
+    public static function child_failures(): array
+    {
+        return [
+            'permanent terminal rejection' => [true],
+            'transient backend failure' => [false],
+            'two consecutive invalid children in one checkout' => [true, true],
+        ];
     }
 
     public function test_lock_failure_throws_exception()

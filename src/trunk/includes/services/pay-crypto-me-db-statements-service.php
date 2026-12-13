@@ -28,6 +28,8 @@ class PayCryptoMeDBStatementsService
 	 * unchanged while working on fresh ones.
 	 */
 	public const WALLET_ID_STATIC_ADDRESS = 0;
+	public const STATUS_ALLOCATED = 'allocated';
+	public const STATUS_INVALID_TERMINAL = 'invalid_terminal';
 
 	private string $table_name;
 	private string $indexes_table;
@@ -201,6 +203,13 @@ class PayCryptoMeDBStatementsService
 				)
 			);
 
+			// get_var() returns null for both SQL NULL (an empty wallet) and a failed query.
+			if (!empty($wpdb->last_error)) {
+				throw new \RuntimeException('Failed to read the maximum derivation index.');
+			}
+			if ($max !== null && $max >= BitcoinAddressService::MAX_NON_HARDENED_INDEX) {
+				throw new \RuntimeException('Wallet has exhausted its non-hardened derivation indexes.');
+			}
 			$next = ($max === null) ? 0 : ((int) $max + 1);
 
 			$inserted = $wpdb->insert(
@@ -215,7 +224,7 @@ class PayCryptoMeDBStatementsService
 					]
 			);
 
-			if ($inserted === false) {
+			if ($inserted !== 1) {
 				throw new \RuntimeException('Failed to insert derivation index.');
 			}
 
@@ -225,9 +234,32 @@ class PayCryptoMeDBStatementsService
 		}
 	}
 
+	/** Record a confirmed terminal failure on the reservation owned by this checkout. */
+	public function mark_derivation_index_invalid(int $wallet_xpubkeys_id, int $derivation_index): bool
+	{
+		global $wpdb;
+
+		// Before the upgrade the committed row alone keeps this index out of future allocations.
+		if (!DbInstaller::is_current()) {
+			return true;
+		}
+
+		return 1 === $wpdb->update(
+			$this->indexes_table,
+			['status' => self::STATUS_INVALID_TERMINAL],
+			[
+				'derivation_index'   => $derivation_index,
+				'wallet_xpubkeys_id' => $wallet_xpubkeys_id,
+				'status'             => self::STATUS_ALLOCATED,
+			],
+			['%s'],
+			['%d', '%d', '%s']
+		);
+	}
+
 	/**
 	 * Releases a derivation index reserved by reserve_derivation_index_for_wallet() when a
-	 * failure happens between reservation and persistence (address derivation/insert_address),
+	 * retryable failure happens between reservation and persistence (address derivation/insert_address),
 	 * so the index isn't burned without a corresponding order. Left unreleased, systemic
 	 * failures (missing GMP, invalid xpub, a write failure) would consume 20 consecutive
 	 * indexes and blow past the wallet's BIP-44 gap limit.
@@ -238,14 +270,16 @@ class PayCryptoMeDBStatementsService
 
 		$indexes = esc_sql( $this->indexes_table );
 
-		$deleted = $wpdb->delete(
-			$indexes,
-			[
-				'derivation_index'   => $derivation_index,
-				'wallet_xpubkeys_id' => $wallet_xpubkeys_id,
-			],
-			['%d', '%d']
-		);
+		$where = [
+			'derivation_index'   => $derivation_index,
+			'wallet_xpubkeys_id' => $wallet_xpubkeys_id,
+		];
+		$formats = ['%d', '%d'];
+		if (DbInstaller::is_current()) {
+			$where['status'] = self::STATUS_ALLOCATED;
+			$formats[] = '%s';
+		}
+		$deleted = $wpdb->delete($indexes, $where, $formats);
 
 		return $deleted !== false;
 	}

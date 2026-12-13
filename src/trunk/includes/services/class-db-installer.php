@@ -26,7 +26,7 @@ class DbInstaller
     // whenever the dbDelta SQL in either *GatewayActivate class changes, so maybe_upgrade()
     // re-runs dbDelta for existing installs (WordPress doesn't re-fire
     // register_activation_hook on a plugin update, only on activate).
-    public const DB_VERSION = '2';
+    public const DB_VERSION = '3';
 
     public const VERSION_OPTION = 'paycrypto_me_db_version';
     public const ERRORS_OPTION  = 'paycrypto_me_db_activation_errors';

@@ -1,7 +1,15 @@
 <?php
 use PHPUnit\Framework\TestCase;
 use PayCryptoMe\WooCommerce\BitcoinAddressService;
+use BitWasp\Bitcoin\Bitcoin;
+use BitWasp\Bitcoin\Crypto\EcAdapter\EcAdapterFactory;
+use BitWasp\Bitcoin\Crypto\EcAdapter\Impl\PhpEcc\Key\PublicKey as PhpEccPublicKey;
+use BitWasp\Bitcoin\Crypto\EcAdapter\Impl\Secp256k1\Key\PublicKey as NativePublicKey;
+use BitWasp\Bitcoin\Exceptions\InvalidDerivationException;
+use BitWasp\Bitcoin\Key\Deterministic\HierarchicalKey;
+use BitWasp\Bitcoin\Key\Factory\HierarchicalKeyFactory;
 use BitWasp\Buffertools\Buffer;
+use PayCryptoMe\WooCommerce\InvalidTerminalChildException;
 use BitWasp\Bitcoin\Network\NetworkFactory;
 
 class BitcoinAddressServiceTest extends TestCase
@@ -32,6 +40,162 @@ class BitcoinAddressServiceTest extends TestCase
             'first hardened index' => [2147483648],
             'large integer' => [PHP_INT_MAX],
         ];
+    }
+
+    /** @dataProvider invalid_children */
+    public function test_exact_path_reports_the_component_that_failed(bool $terminal, bool $infinity): void
+    {
+        $account = $this->createMock(HierarchicalKey::class);
+        $account->method('getDepth')->willReturn(3);
+        $branch = $this->createMock(HierarchicalKey::class);
+        if ($terminal) {
+            $account->expects($this->once())->method('deriveChild')->with(0)->willReturn($branch);
+        } else {
+            $branch->expects($this->never())->method('deriveChild');
+        }
+
+        // Index zero in BOTH positions. The distinction must come from the call site.
+        $failure = ($terminal ? $branch : $account)->expects($this->once())->method('deriveChild')->with(0);
+        if ($infinity) {
+            $generator = Bitcoin::getGenerator();
+            $adapter = EcAdapterFactory::getPhpEcc(Bitcoin::getMath(), $generator);
+            $key = new PhpEccPublicKey($adapter, $generator, true);
+            // G + (n-1)G tests the installed tweakAdd backend without searching for an HMAC.
+            $point_key = $key->tweakAdd(gmp_sub($generator->getOrder(), 1));
+            $this->assertTrue($point_key->getPoint()->isInfinity());
+            $invalid = $this->createMock(HierarchicalKey::class);
+            $invalid->method('getPublicKey')->willReturn($point_key);
+            $invalid->expects($this->never())->method('deriveChild');
+            $failure->willReturn($invalid);
+        } else {
+            $failure->willThrowException(new InvalidDerivationException('Rejected offset'));
+        }
+
+        $factory = $this->createMock(HierarchicalKeyFactory::class);
+        $factory->method('fromExtended')->willReturn($account);
+        $service = $this->getMockBuilder(BitcoinAddressService::class)->setConstructorArgs([$factory])
+            ->onlyMethods(['convert_extended_pubkey_prefix'])->getMock();
+        $service->method('convert_extended_pubkey_prefix')->willReturn('xpub_fixture');
+        try {
+            $service->generate_address_from_xPub('xpub_fixture', 0, NetworkFactory::bitcoin());
+            $this->fail('An exact path with an invalid component must fail.');
+        } catch (InvalidDerivationException|InvalidTerminalChildException $error) {
+            $this->assertSame($terminal, $error instanceof InvalidTerminalChildException);
+            $this->assertSame($terminal, $error instanceof \PayCryptoMe\WooCommerce\PayCryptoMeException);
+            $this->assertInstanceOf(InvalidDerivationException::class, $error->getPrevious());
+            $this->assertStringContainsString($terminal ? '0/0' : 'external chain child 0', $error->getMessage());
+        }
+    }
+
+    public static function invalid_children(): array
+    {
+        return [
+            'invalid branch scalar' => [false, false],
+            'invalid terminal scalar' => [true, false],
+            'branch infinity' => [false, true],
+            'terminal infinity' => [true, true],
+        ];
+    }
+
+    public function test_ambiguous_native_error_for_a_valid_child_is_retryable(): void
+    {
+        $network = NetworkFactory::bitcoin();
+        $vector = json_decode(file_get_contents(__DIR__ . '/../../vectors/bitcoin_addresses.json'), true)[0];
+        $xpub = $vector['xpub'];
+        $external = (new HierarchicalKeyFactory())->fromExtended($xpub, $network)->deriveChild(0);
+        $account = $this->createMock(HierarchicalKey::class);
+        $account->method('getDepth')->willReturn(3);
+        $branch = $this->createMock(HierarchicalKey::class);
+        $account->method('deriveChild')->with(0)->willReturn($branch);
+        // Simulate the native failure even on a GMP-only installation. PhpEcc replays real 0/5.
+        $error = new RuntimeException('Secp256k1: tweak add failed.');
+        $branch->method('getPublicKey')->willReturn($this->createMock(NativePublicKey::class));
+        $branch->expects($this->once())->method('toExtendedPublicKey')->willReturn($external->toExtendedPublicKey($network));
+        $branch->method('deriveChild')->with(5)->willThrowException($error);
+        $factory = $this->createMock(HierarchicalKeyFactory::class);
+        $factory->method('fromExtended')->willReturn($account);
+        try {
+            (new BitcoinAddressService($factory))->generate_address_from_xPub($xpub, 5, $network);
+            $this->fail('Expected original backend failure.');
+        } catch (RuntimeException $reported) {
+            $this->assertSame($error, $reported);
+        }
+    }
+
+    public function test_native_error_confirmed_as_infinity_by_phpecc_probe_throws_invalid_terminal_child(): void
+    {
+        $network = NetworkFactory::bitcoin();
+        $vector = json_decode(file_get_contents(__DIR__ . '/../../vectors/bitcoin_addresses.json'), true)[0];
+        $xpub = $vector['xpub'];
+        $account = $this->createMock(HierarchicalKey::class);
+        $account->method('getDepth')->willReturn(3);
+        $branch = $this->createMock(HierarchicalKey::class);
+        $account->method('deriveChild')->with(0)->willReturn($branch);
+
+        $native_error = new RuntimeException('Secp256k1: tweak add failed.');
+        $branch->method('getPublicKey')->willReturn($this->createMock(NativePublicKey::class));
+        $branch->method('deriveChild')->with(5)->willThrowException($native_error);
+
+        $generator = Bitcoin::getGenerator();
+        $adapter = EcAdapterFactory::getPhpEcc(Bitcoin::getMath(), $generator);
+        $infinity_key = (new PhpEccPublicKey($adapter, $generator, true))->tweakAdd(gmp_sub($generator->getOrder(), 1));
+        $this->assertTrue($infinity_key->getPoint()->isInfinity());
+        $probe_child = $this->createMock(HierarchicalKey::class);
+        $probe_child->method('getPublicKey')->willReturn($infinity_key);
+
+        $factory = $this->createMock(HierarchicalKeyFactory::class);
+        $factory->method('fromExtended')->willReturn($account);
+
+        $service = $this->getMockBuilder(BitcoinAddressService::class)
+            ->setConstructorArgs([$factory])
+            ->onlyMethods(['probe_native_child_with_phpecc'])
+            ->getMock();
+        $service->expects($this->once())
+            ->method('probe_native_child_with_phpecc')
+            ->with($branch, 5, $network)
+            ->willReturn($probe_child);
+
+        try {
+            $service->generate_address_from_xPub($xpub, 5, $network);
+            $this->fail('Expected confirmed terminal infinity to throw InvalidTerminalChildException.');
+        } catch (InvalidTerminalChildException $reported) {
+            $this->assertStringContainsString('0/5', $reported->getMessage());
+            $this->assertInstanceOf(InvalidDerivationException::class, $reported->getPrevious());
+            $this->assertSame($native_error, $reported->getPrevious()->getPrevious());
+        }
+    }
+
+    public function test_native_error_is_preserved_when_phpecc_confirmation_probe_throws_unexpectedly(): void
+    {
+        $network = NetworkFactory::bitcoin();
+        $vector = json_decode(file_get_contents(__DIR__ . '/../../vectors/bitcoin_addresses.json'), true)[0];
+        $xpub = $vector['xpub'];
+        $account = $this->createMock(HierarchicalKey::class);
+        $account->method('getDepth')->willReturn(3);
+        $branch = $this->createMock(HierarchicalKey::class);
+        $account->method('deriveChild')->with(0)->willReturn($branch);
+
+        $native_error = new RuntimeException('Secp256k1: tweak add failed.');
+        $branch->method('getPublicKey')->willReturn($this->createMock(NativePublicKey::class));
+        $branch->method('deriveChild')->with(5)->willThrowException($native_error);
+
+        $factory = $this->createMock(HierarchicalKeyFactory::class);
+        $factory->method('fromExtended')->willReturn($account);
+
+        $service = $this->getMockBuilder(BitcoinAddressService::class)
+            ->setConstructorArgs([$factory])
+            ->onlyMethods(['probe_native_child_with_phpecc'])
+            ->getMock();
+        $service->expects($this->once())
+            ->method('probe_native_child_with_phpecc')
+            ->willThrowException(new RuntimeException('Secondary PhpEcc probe failure'));
+
+        try {
+            $service->generate_address_from_xPub($xpub, 5, $network);
+            $this->fail('Expected original native RuntimeException to be preserved.');
+        } catch (RuntimeException $reported) {
+            $this->assertSame($native_error, $reported);
+        }
     }
 
     public function test_prefix_map_contains_expected_keys()
@@ -83,7 +247,7 @@ class BitcoinAddressServiceTest extends TestCase
         $pubHash = Buffer::hex('0123456789abcdef0123456789abcdef01234567');
 
         // Mock HD objects: fromExtended() -> HierarchicalKey (hdKey)
-        // hdKey->derivePath() -> derived HierarchicalKey which returns a PublicKey
+        // account -> external chain -> exact child public key
         $hdFactory = $this->getMockBuilder(\BitWasp\Bitcoin\Key\Factory\HierarchicalKeyFactory::class)
             ->onlyMethods(['fromExtended'])
             ->disableOriginalConstructor()
@@ -104,7 +268,9 @@ class BitcoinAddressServiceTest extends TestCase
 
         $derived->method('getPublicKey')->willReturn($publicKeyMock);
         $hdKey->method('getDepth')->willReturn(3);
-        $hdKey->method('derivePath')->willReturn($derived);
+        $chain = $this->createMock(\BitWasp\Bitcoin\Key\Deterministic\HierarchicalKey::class);
+        $hdKey->method('deriveChild')->with(0)->willReturn($chain);
+        $chain->method('deriveChild')->willReturn($derived);
         $hdFactory->method('fromExtended')->willReturn($hdKey);
 
         // Mock AddressCreator to return Address objects with getAddress()
@@ -201,7 +367,9 @@ class BitcoinAddressServiceTest extends TestCase
 
         $derived->method('getPublicKey')->willReturn($publicKeyMock);
         $hdKey->method('getDepth')->willReturn(3);
-        $hdKey->method('derivePath')->willReturn($derived);
+        $chain = $this->createMock(\BitWasp\Bitcoin\Key\Deterministic\HierarchicalKey::class);
+        $hdKey->method('deriveChild')->with(0)->willReturn($chain);
+        $chain->method('deriveChild')->willReturn($derived);
         $hdFactory->method('fromExtended')->willReturn($hdKey);
 
         $svc = $this->getMockBuilder(\PayCryptoMe\WooCommerce\BitcoinAddressService::class)
@@ -228,7 +396,7 @@ class BitcoinAddressServiceTest extends TestCase
             ->disableOriginalConstructor()
             ->getMock();
         $hdKey->method('getDepth')->willReturn($depth);
-        $hdKey->expects($this->never())->method('derivePath');
+        $hdKey->expects($this->never())->method('deriveChild');
         $hdFactory->method('fromExtended')->willReturn($hdKey);
 
         $service = $this->getMockBuilder(BitcoinAddressService::class)

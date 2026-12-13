@@ -195,6 +195,10 @@ class DbInstallerTest extends TestCase
         $GLOBALS['__options']['paycrypto_me_db_version'] = '0';
         $this->assertFalse(DbInstaller::is_current());
 
+        $GLOBALS['__options'][DbInstaller::VERSION_OPTION] = '2';
+        $this->assertFalse(DbInstaller::is_current(), 'Version 2 has no derivation status column');
+        $this->assertSame('3', DbInstaller::DB_VERSION);
+
         $GLOBALS['__options']['paycrypto_me_db_version'] = DbInstaller::DB_VERSION;
         $this->assertTrue(DbInstaller::is_current());
 
