@@ -244,17 +244,28 @@ class PayCryptoMeDBStatementsService
 			return true;
 		}
 
-		return 1 === $wpdb->update(
-			$this->indexes_table,
-			['status' => self::STATUS_INVALID_TERMINAL],
-			[
-				'derivation_index'   => $derivation_index,
-				'wallet_xpubkeys_id' => $wallet_xpubkeys_id,
-				'status'             => self::STATUS_ALLOCATED,
-			],
-			['%s'],
-			['%d', '%d', '%s']
-		);
+		// A database error must become our controlled checkout failure, not be printed into the
+		// Store API JSON response when WP_DEBUG_DISPLAY is enabled. Restore the site's prior wpdb
+		// setting immediately after this expected-to-be-handled write.
+		$can_suppress_errors = \method_exists($wpdb, 'suppress_errors');
+		$previous_suppress_errors = $can_suppress_errors ? $wpdb->suppress_errors() : false;
+		try {
+			return 1 === $wpdb->update(
+				$this->indexes_table,
+				['status' => self::STATUS_INVALID_TERMINAL],
+				[
+					'derivation_index'   => $derivation_index,
+					'wallet_xpubkeys_id' => $wallet_xpubkeys_id,
+					'status'             => self::STATUS_ALLOCATED,
+				],
+				['%s'],
+				['%d', '%d', '%s']
+			);
+		} finally {
+			if ($can_suppress_errors) {
+				$wpdb->suppress_errors($previous_suppress_errors);
+			}
+		}
 	}
 
 	/**
@@ -279,7 +290,18 @@ class PayCryptoMeDBStatementsService
 			$where['status'] = self::STATUS_ALLOCATED;
 			$formats[] = '%s';
 		}
-		$deleted = $wpdb->delete($indexes, $where, $formats);
+
+		// Same suppression contract as insert_address(): a delete error is handled by the caller
+		// and must not leak into the Store API response under WP_DEBUG_DISPLAY.
+		$can_suppress_errors = \method_exists($wpdb, 'suppress_errors');
+		$previous_suppress_errors = $can_suppress_errors ? $wpdb->suppress_errors() : false;
+		try {
+			$deleted = $wpdb->delete($indexes, $where, $formats);
+		} finally {
+			if ($can_suppress_errors) {
+				$wpdb->suppress_errors($previous_suppress_errors);
+			}
+		}
 
 		return $deleted !== false;
 	}

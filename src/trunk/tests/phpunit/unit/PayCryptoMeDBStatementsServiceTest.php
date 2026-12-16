@@ -97,17 +97,19 @@ class FakeWPDB
 
     public array $delete_calls = [];
     public array $update_calls = [];
+    public $update_result = 1;
+    public $delete_result = 1;
 
     public function update($table, $data, $where, $format, $where_format)
     {
         $this->update_calls[] = [$table, $data, $where];
-        return 1;
+        return $this->update_result;
     }
 
     public function delete($table, $where, $where_format = null)
     {
         $this->delete_calls[] = ['table' => $table, 'where' => $where];
-        return 1;
+        return $this->delete_result;
     }
 
     public $query_result = true;
@@ -126,6 +128,12 @@ class PayCryptoMeDBStatementsServiceTest extends TestCase
         global $wpdb;
         $wpdb = new FakeWPDB();
         $GLOBALS['__wp_cache_store'] = [];
+        $GLOBALS['__options'] = [];
+    }
+
+    protected function tearDown(): void
+    {
+        $GLOBALS['__options'] = [];
     }
 
     public function test_insert_wallet_xpubkey_returns_insert_id()
@@ -355,6 +363,30 @@ class PayCryptoMeDBStatementsServiceTest extends TestCase
         $this->assertSame([[$table, ['status' => 'invalid_terminal'], $where]], $wpdb->update_calls);
         $this->assertTrue($svc->release_derivation_index(1, 5));
         $this->assertSame([['table' => $table, 'where' => $where]], $wpdb->delete_calls);
+    }
+
+    public function test_mark_derivation_index_invalid_suppresses_database_output_and_restores_previous_setting()
+    {
+        global $wpdb;
+        $GLOBALS['__options'][DbInstaller::VERSION_OPTION] = DbInstaller::DB_VERSION;
+        $wpdb->update_result = false;
+        $svc = new PayCryptoMeDBStatementsService();
+
+        $this->assertFalse($svc->mark_derivation_index_invalid(1, 5));
+        $this->assertSame([true, false], $wpdb->suppress_errors_calls);
+        $this->assertFalse($wpdb->suppressing_errors);
+    }
+
+    public function test_release_derivation_index_suppresses_database_output_and_restores_previous_setting()
+    {
+        global $wpdb;
+        $GLOBALS['__options'][DbInstaller::VERSION_OPTION] = DbInstaller::DB_VERSION;
+        $wpdb->delete_result = false;
+        $svc = new PayCryptoMeDBStatementsService();
+
+        $this->assertFalse($svc->release_derivation_index(1, 5));
+        $this->assertSame([true, false], $wpdb->suppress_errors_calls);
+        $this->assertFalse($wpdb->suppressing_errors);
     }
 
     public function test_get_by_order_id_does_not_cache_a_miss()

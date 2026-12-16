@@ -111,6 +111,12 @@ class ReserveDerivationConcurrencyTest extends TestCase
     {
         global $wpdb;
         $wpdb = new FakeWPDBConcurrency();
+        $GLOBALS['__options'] = [];
+    }
+
+    protected function tearDown(): void
+    {
+        $GLOBALS['__options'] = [];
     }
 
     public function test_sequential_reservations_increment_indexes()

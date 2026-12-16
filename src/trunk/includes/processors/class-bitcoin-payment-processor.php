@@ -257,7 +257,9 @@ class BitcoinPaymentProcessor extends AbstractPaymentProcessor
         $this->gateway->register_paycrypto_me_log(
             \sprintf(
                 '%s derivation index %d for wallet #%d after failure for order #%d: %s',
-                $released ? 'Released' : 'Failed to release',
+                // release_derivation_index() reports query success, not affected rows: a v3
+                // reservation already marked invalid_terminal yields 0 without an error.
+                $released ? 'Attempted to release' : 'Failed to release',
                 $index,
                 $wallet_id,
                 $order_id,
