@@ -3,6 +3,13 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.6.3
+
+### Fixed
+
+- Prevent a permanently invalid BIP32 terminal child from stalling future Bitcoin On-Chain address allocation. The invalid derivation index is retained and skipped within a bounded retry limit, while transient failures remain retryable and existing addresses and order mappings are preserved.
+- Upgrade the payment schema to version 3 automatically on the next admin request. Existing payment records and settings are preserved.
+
 ## 0.6.2
 
 ### Fixed

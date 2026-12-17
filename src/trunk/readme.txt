@@ -3,12 +3,12 @@ Contributors: paycryptome, lucasrosa95
 Tags: woocommerce, payments, crypto, bitcoin, lightning-network
 Donate link: https://paycrypto.me/
 Requires at least: 6.5
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.1
 Requires Plugins: woocommerce
 WC requires at least: 6.5
-WC tested up to: 10.9
-Stable tag: 0.6.2
+WC tested up to: 11.3
+Stable tag: 0.6.3
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -148,6 +148,10 @@ Adapt the paragraph below for the payment methods you offer. Fill in the provide
 
 == Changelog ==
 
+= 0.6.3 =
+* Prevent a permanently invalid BIP32 terminal child from stalling future Bitcoin On-Chain address allocation. Invalid derivation indexes are retained and skipped within a bounded retry limit; transient failures remain retryable and existing addresses and order mappings are preserved.
+* Upgrade the payment schema to version 3 automatically on the next admin request. Existing payment records and settings are preserved.
+
 = 0.6.2 =
 * Prevent checkout failures when two Bitcoin on-chain orders use the same extended public key and network for the first time. Both orders share the wallet record and receive distinct payment addresses.
 
@@ -240,6 +244,9 @@ Adapt the paragraph below for the payment methods you offer. Fill in the provide
 * Developer extension points reserved for the upcoming Pro add-on, with no effect on the free plugin: amount-enforced lnd invoices, order-details display filters, and dedicated on-chain payment filters. The Pro add-on owns on-chain confirmation tracking and transaction history in its own persistence.
 
 == Upgrade Notice ==
+
+= 0.6.3 =
+Fixes a rare Bitcoin On-Chain address allocation stall after a permanently invalid derivation index. The payment schema upgrades automatically on the next admin request; existing records and settings are preserved. When upgrading from 0.6.0 or earlier, follow the 0.6.1 upgrade notice below.
 
 = 0.6.2 =
 Fixes concurrent first payments for a Bitcoin wallet. When upgrading from 0.6.0 or earlier, follow the 0.6.1 upgrade notice below.
