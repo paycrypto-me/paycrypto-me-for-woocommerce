@@ -13,6 +13,11 @@ namespace PayCryptoMe\WooCommerce;
 
 \defined('ABSPATH') || exit;
 
+// During an update the previous plugin version's autoloader may load this file before the new
+// plugin bootstrap registers its classmap. Load the lock identity directly so install() never
+// depends on the old autoloader knowing classes added in a later release.
+require_once __DIR__ . '/class-advisory-lock-name.php';
+
 /**
  * Owns the lifecycle of the 4 custom tables: activation, version-gated upgrades, and the admin
  * notice for a failed install.
