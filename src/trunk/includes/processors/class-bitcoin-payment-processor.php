@@ -235,11 +235,15 @@ class BitcoinPaymentProcessor extends AbstractPaymentProcessor
                 return [$address, $index];
             } catch (InvalidTerminalChildException $error) {
                 if (!$this->db->mark_derivation_index_invalid($wallet_id, $index)) {
+                    // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is an internal persistence failure; $error is the previous Throwable (arg 3), not rendered output.
                     throw new PayCryptoMeException('Failed to record the invalid terminal child.', 0, $error);
+                    // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
                 }
                 $logger(\sprintf('Skipped invalid terminal child 0/%d for wallet #%d.', $index, $wallet_id), 'warning');
                 if ($index === BitcoinAddressService::MAX_NON_HARDENED_INDEX) {
+                    // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is an internal exhaustion failure; $error is the previous Throwable (arg 3), not rendered output.
                     throw new PayCryptoMeException('Wallet has exhausted its non-hardened derivation indexes.', 0, $error);
+                    // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
                 }
                 if ($attempt === self::MAX_TERMINAL_DERIVATION_ATTEMPTS) {
                     throw $error;

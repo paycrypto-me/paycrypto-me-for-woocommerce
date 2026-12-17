@@ -161,12 +161,16 @@ class BitcoinAddressService
             try {
                 $external = $this->derive_public_child($hdKey, 0, $network);
             } catch (InvalidDerivationException $error) {
+                // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is an internal derivation exception; $error is the previous Throwable (arg 3), not rendered output.
                 throw new InvalidDerivationException('Invalid external chain child 0 for this account.', 0, $error);
+                // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
             }
             try {
                 $child = $this->derive_public_child($external, $index, $network);
             } catch (InvalidDerivationException $error) {
+                // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is an internal derivation exception; the index is an integer, and $error is the previous Throwable (arg 3), not rendered output.
                 throw new InvalidTerminalChildException("Invalid terminal child at 0/{$index}.", 0, $error);
+                // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
             }
             $publicKeyHash = $child->getPublicKey()->getPubKeyHash();
 
@@ -214,7 +218,9 @@ class BitcoinAddressService
             if (!self::is_point_at_infinity($probe)) {
                 throw $error;
             }
+            // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is an internal derivation exception; $error is the previous Throwable (arg 3), not rendered output.
             throw new InvalidDerivationException('Derived public point at infinity.', 0, $error);
+            // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
         }
 
         // The pinned PhpEcc adapter wraps the point, even when adding inverse points.
