@@ -4,9 +4,9 @@ The distribution slug is `paycrypto-me-for-woocommerce`. Run commands from the r
 
 ## Last verified publication
 
-**0.6.2, November 26, 2026.** SVN trunk **r3827214**, tag **r3827215** (14:00:33 UTC). At verification, the official API reported 0.6.2 and all 812 files in the public download matched the approved package byte for byte. Git tag `v0.6.2` points to `5d064b8`.
+**0.6.3, December 17, 2026.** SVN trunk **r3875178**, tag **r3875182** (13:30:56 UTC). At verification, the official API reported 0.6.3 and all 813 files in the public download matched the approved package byte for byte. Git tag `v0.6.3` points to `1223c0d`.
 
-Approved local ZIP SHA-256: `2d2163ce2ed9002ca8648a16544ba2ef2782a250595283309e05bbf88456ed14`.
+Approved local ZIP SHA-256: `a04ae6de5bb9b28f5656a84b3a3dd47841a34dcd89f5b9c1eee86e4f678b79cd`.
 
 ## Installation and derivation lock transition after 0.6.0
 
