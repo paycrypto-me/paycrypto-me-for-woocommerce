@@ -15,6 +15,12 @@ use BitWasp\Bitcoin\Address\AddressCreator;
 use BitWasp\Bitcoin\Address\SegwitAddress;
 use BitWasp\Bitcoin\Script\ScriptFactory;
 use BitWasp\Bitcoin\Base58;
+use BitWasp\Bitcoin\Bitcoin;
+use BitWasp\Bitcoin\Crypto\EcAdapter\EcAdapterFactory;
+use BitWasp\Bitcoin\Crypto\EcAdapter\Impl\PhpEcc\Key\PublicKey as PhpEccPublicKey;
+use BitWasp\Bitcoin\Crypto\EcAdapter\Impl\Secp256k1\Key\PublicKey as NativePublicKey;
+use BitWasp\Bitcoin\Exceptions\InvalidDerivationException;
+use BitWasp\Bitcoin\Key\Deterministic\HierarchicalKey;
 use BitWasp\Bitcoin\Key\Factory\HierarchicalKeyFactory;
 use BitWasp\Bitcoin\Network\NetworkInterface;
 use BitWasp\Bitcoin\Script\WitnessProgram;
@@ -30,7 +36,7 @@ class BitcoinAddressService
      * Payment addresses are derived from an extended public key, so hardened
      * child derivation is not available and must never be requested.
      */
-    private const MAX_NON_HARDENED_INDEX = 0x7fffffff;
+    public const MAX_NON_HARDENED_INDEX = 0x7fffffff;
 
     /**
      * The configured public key is the BIP44-style account node:
@@ -140,7 +146,7 @@ class BitcoinAddressService
         }
 
         // The derivation/generation body runs inside suppress_vendor_deprecations(): fromExtended,
-        // derivePath and the p2pkh/p2sh/p2wpkh generators all exercise the bitwasp serialization
+        // deriveChild and the p2pkh/p2sh/p2wpkh generators all exercise the bitwasp serialization
         // path that emits accepted E_DEPRECATED notices. Wrapping here keeps them out of the
         // response on the checkout/order-pay derivation the same way the validators do on save.
         return self::suppress_vendor_deprecations(function () use ($xPub, $index, $network, $forceType): string {
@@ -152,13 +158,21 @@ class BitcoinAddressService
 
             $this->assert_account_level_extended_pubkey($hdKey->getDepth());
 
-            // Do NOT attempt to derive hardened paths (those with a trailing ').
-            // Hardened derivation requires the private key; account-level public
-            // keys can derive only this non-hardened external-chain/address suffix.
-            $childKey = $hdKey->derivePath("0/{$index}");
-            $publicKey = $childKey->getPublicKey();
-
-            $publicKeyHash = $publicKey->getPubKeyHash();
+            try {
+                $external = $this->derive_public_child($hdKey, 0, $network);
+            } catch (InvalidDerivationException $error) {
+                // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is an internal derivation exception; $error is the previous Throwable (arg 3), not rendered output.
+                throw new InvalidDerivationException('Invalid external chain child 0 for this account.', 0, $error);
+                // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            }
+            try {
+                $child = $this->derive_public_child($external, $index, $network);
+            } catch (InvalidDerivationException $error) {
+                // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is an internal derivation exception; the index is an integer, and $error is the previous Throwable (arg 3), not rendered output.
+                throw new InvalidTerminalChildException("Invalid terminal child at 0/{$index}.", 0, $error);
+                // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            }
+            $publicKeyHash = $child->getPublicKey()->getPubKeyHash();
 
             switch ($type) {
                 case 'p2pkh':
@@ -181,6 +195,56 @@ class BitcoinAddressService
                     // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
             }
         });
+    }
+
+    private function derive_public_child(HierarchicalKey $parent, int $index, NetworkInterface $network): HierarchicalKey
+    {
+        try {
+            $child = $parent->deriveChild($index);
+        } catch (\RuntimeException $error) {
+            // The optional native adapter reports tweak-add failure as a generic RuntimeException.
+            // Confirm infinity on the same public node with PhpEcc before consuming an index.
+            if (!($parent->getPublicKey() instanceof NativePublicKey)) {
+                throw $error;
+            }
+            try {
+                $probe = $this->probe_native_child_with_phpecc($parent, $index, $network);
+            } catch (InvalidDerivationException $confirmed) {
+                throw $confirmed;
+            } catch (\Throwable $probe_error) {
+                // Preserve the originating native failure if the confirmation probe itself fails.
+                throw $error;
+            }
+            if (!self::is_point_at_infinity($probe)) {
+                throw $error;
+            }
+            // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is an internal derivation exception; $error is the previous Throwable (arg 3), not rendered output.
+            throw new InvalidDerivationException('Derived public point at infinity.', 0, $error);
+            // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
+        }
+
+        // The pinned PhpEcc adapter wraps the point, even when adding inverse points.
+        if (self::is_point_at_infinity($child)) {
+            throw new InvalidDerivationException('Derived public point at infinity.');
+        }
+        return $child;
+    }
+
+    /**
+     * Replays a single non-hardened child derivation through PhpEcc to confirm whether an
+     * ambiguous native secp256k1 RuntimeException represents a point-at-infinity child.
+     */
+    protected function probe_native_child_with_phpecc(HierarchicalKey $parent, int $index, NetworkInterface $network): HierarchicalKey
+    {
+        $adapter = EcAdapterFactory::getPhpEcc(Bitcoin::getMath(), Bitcoin::getGenerator());
+        $factory = new HierarchicalKeyFactory($adapter);
+        return $factory->fromExtended($parent->toExtendedPublicKey($network), $network)->deriveChild($index);
+    }
+
+    private static function is_point_at_infinity(HierarchicalKey $child): bool
+    {
+        $key = $child->getPublicKey();
+        return $key instanceof PhpEccPublicKey && $key->getPoint()->isInfinity();
     }
 
     /**

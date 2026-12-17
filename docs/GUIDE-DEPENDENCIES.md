@@ -54,3 +54,9 @@ Remove the `replace` and its guard only after the locked upstream version suppor
 > fix of its own, was one method *behind* upstream (its absence a fatal on class load), and upstream
 > `v1.1.0` passes the full suite and all 60 address vectors unchanged. The side-channel advisories
 > that used to sit in `config.audit.ignore` were for `mdanter/ecc`. Run `composer audit --locked` for the current dependency set.
+
+## Invalid public children in the pinned backend
+
+In BitWasp v1.1.0 (`527b1ee7d2cd958b5ce011c7918801ffbfb53f97`), `HierarchicalKey::deriveChild()` checks the left HMAC half with `validatePrivateKey()` and throws `InvalidDerivationException` on rejection. This also rejects a zero tweak, which CKDpub permits. The gateway treats this as a deterministic rejection by the pinned library. Zero-tweak compatibility is a separate dependency concern.
+
+For a valid scalar whose public point cancels the parent, the PhpEcc adapter wraps the sum returned by `Point::add()` in a public key. The address service checks `isInfinity()` before using a child as a parent or hashing its key. BitWasp can also select the Secp256k1 adapter with the optional native secp256k1 0.2.x extension, where a failed tweak-add raises a generic runtime exception. On a native runtime failure, the service replays the exact public child with PhpEcc. A valid replay propagates the original error. An invalid intermediate child at `0` fails the whole external branch. A confirmed invalid terminal child at `0/<index>` raises the plugin’s `InvalidTerminalChildException`, with the BitWasp derivation exception as its previous exception. Exact-path calls stop there. Only WooCommerce managed allocation may skip to a fresh reservation. This policy does not extend to Primitives. Recheck both adapters when changing the dependency. [Managed xpub allocation](GUIDE-DB-SCHEMA-UPGRADE.md#managed-xpub-allocation).

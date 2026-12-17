@@ -131,6 +131,10 @@ class ActivateDbDeltaTest extends TestCase
         $this->assertStringContainsString('xpub', $all_sql, 'Coluna xpub não encontrada na definição');
 
         // derivation_indexes table
+        $this->assertMatchesRegularExpression(
+            "/CREATE TABLE wp_paycrypto_me_bitcoin_derivation_indexes \([^;]*\n +status VARCHAR\(32\) NOT NULL DEFAULT 'allocated',\n/",
+            $all_sql
+        );
         $this->assertStringContainsString('paycrypto_me_bitcoin_derivation_indexes', $all_sql, 'Tabela derivation_indexes ausente');
         $this->assertStringContainsString('PRIMARY KEY', $all_sql, 'PRIMARY KEY esperado na tabela derivation_indexes');
         $this->assertStringContainsString('derivation_index', $all_sql, 'Coluna derivation_index não encontrada');

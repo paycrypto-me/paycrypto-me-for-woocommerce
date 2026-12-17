@@ -349,6 +349,41 @@ class BitcoinPaymentProcessorTest extends TestCase
         $processor->process($order, ['crypto_amount' => 0.1]);
     }
 
+    public function test_release_failure_log_does_not_claim_the_index_was_released()
+    {
+        $gateway = $this->createMock(\WC_Payment_Gateway::class);
+        $gateway->method('get_option')->willReturnCallback(fn ($key, $empty_value = null) => match ($key) {
+            'network_identifier' => 'xpub_fake',
+            'selected_network'   => 'mainnet',
+            default              => $empty_value,
+        });
+        $gateway->expects($this->once())
+            ->method('register_paycrypto_me_log')
+            ->with($this->stringContains('Attempted to release derivation index 3'), 'error');
+
+        $order = $this->createMock(\WC_Order::class);
+        $order->method('get_id')->willReturn(91);
+
+        $db = $this->createMock(\PayCryptoMe\WooCommerce\PayCryptoMeDBStatementsService::class);
+        $db->method('get_by_order_id')->willReturn(null);
+        $db->method('get_wallet_xpubkey_id')->willReturn(9);
+        $db->method('reserve_derivation_index_for_wallet')->willReturn(3);
+        $db->method('insert_address')->willReturn(false);
+        $db->expects($this->once())
+            ->method('release_derivation_index')
+            ->with(9, 3)
+            ->willReturn(true);
+
+        $btcSvc = $this->createMock(\PayCryptoMe\WooCommerce\BitcoinAddressService::class);
+        $btcSvc->method('validate_extended_pubkey')->willReturn(true);
+        $btcSvc->method('generate_address_from_xPub')->willReturn('1NewAddr');
+
+        $processor = new BitcoinPaymentProcessor($gateway, $btcSvc, $db);
+
+        $this->expectException(\PayCryptoMe\WooCommerce\PayCryptoMeException::class);
+        $processor->process($order, ['crypto_amount' => 0.1]);
+    }
+
     public function test_releases_derivation_index_when_address_generation_throws_an_error()
     {
         // \Error (e.g. "Call to undefined function gmp_init()" on a host without GMP) is not
@@ -381,6 +416,42 @@ class BitcoinPaymentProcessorTest extends TestCase
 
         $this->expectException(\PayCryptoMe\WooCommerce\PayCryptoMeException::class);
         $processor->process($order, ['crypto_amount' => 0.1]);
+    }
+
+    /** @dataProvider derivation_failures */
+    public function test_derivation_failure_reservation_policy(array $indexes, string $failure_type, string $diagnostic, bool $release, bool $mark_succeeds = true)
+    {
+        [$gateway, $order] = $this->static_address_gateway_and_order(79, 'xpub_fixture');
+        $db = $this->createMock(\PayCryptoMe\WooCommerce\PayCryptoMeDBStatementsService::class);
+        $db->method('get_wallet_xpubkey_id')->willReturn(9);
+        $db->expects($this->exactly(count($indexes)))->method('reserve_derivation_index_for_wallet')
+            ->with(9)->willReturnOnConsecutiveCalls(...$indexes);
+        $db->expects($release ? $this->once() : $this->never())->method('release_derivation_index')
+            ->with(9, $indexes[0])->willReturn(true);
+        $db->expects($this->exactly($release ? 0 : count($indexes)))->method('mark_derivation_index_invalid')
+            ->withConsecutive(...array_map(static fn ($index) => [9, $index], $indexes))
+            ->willReturn($mark_succeeds);
+        $db->expects($this->never())->method('insert_address');
+
+        $addresses = $this->createMock(\PayCryptoMe\WooCommerce\BitcoinAddressService::class);
+        $addresses->method('validate_extended_pubkey')->willReturn(true);
+        $addresses->expects($this->exactly(count($indexes)))->method('generate_address_from_xPub')
+            ->willThrowException(new $failure_type('Injected failure'));
+        $this->expectException(\PayCryptoMe\WooCommerce\PayCryptoMeException::class);
+        $this->expectExceptionMessage($diagnostic);
+        (new BitcoinPaymentProcessor($gateway, $addresses, $db))->process($order, ['crypto_amount' => 1]);
+    }
+
+    public static function derivation_failures(): array
+    {
+        $terminal = \PayCryptoMe\WooCommerce\InvalidTerminalChildException::class;
+        return [
+            'consecutive invalid children bound work per checkout' => [[5, 6, 7, 8, 9], $terminal, 'Injected failure', false],
+            'status write failure retains the row and stops checkout' => [[0], $terminal, 'Failed to record', false, false],
+            'last possible child is invalid' => [[2147483647], $terminal, 'exhausted', false],
+            'invalid branch' => [[5], \BitWasp\Bitcoin\Exceptions\InvalidDerivationException::class, 'Injected failure', true],
+            'unclassified backend failure' => [[5], \RuntimeException::class, 'Injected failure', true],
+        ];
     }
 
     public function test_process_preserves_original_exception_as_previous()

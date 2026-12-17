@@ -9,13 +9,25 @@ All four tables use the site's WordPress prefix. The activators define their nam
 | Table | Identity and data |
 |---|---|
 | `paycrypto_me_bitcoin_wallet_xpubkeys` | Wallet ID, xPub and network. |
-| `paycrypto_me_bitcoin_derivation_indexes` | Composite primary key on derivation index and wallet ID. |
+| `paycrypto_me_bitcoin_derivation_indexes` | Composite primary key on derivation index and wallet ID. Schema v3 adds `status VARCHAR(32) NOT NULL DEFAULT 'allocated'`. |
 | `paycrypto_me_bitcoin_transactions_data` | Order, address, index and wallet. Fixed-address payments store `WALLET_ID_STATIC_ADDRESS` (0) in both references. A `LEFT JOIN` preserves these rows on read. |
 | `paycrypto_me_lightning_invoices` | Order, node type, invoice ID, BOLT11, status, expiry and amount in sats. |
 
-Activation forces a check and repair. `admin_init` and `upgrader_process_complete` handle upgrades. The `paycrypto_me_db_health_check` transient throttles missing-table checks. Checkout may precede the upgrade, so the payment path checks `DbInstaller::is_current()` before relying on new structure. Run `dbDelta()`, then imperative migrations. Store the version only after all postconditions hold. Inspect `paycrypto_me_db_activation_errors` and the `paycrypto_me_db_upgrade_retry` transient when testing failures, waiting and recovery.
+Activation forces a check and repair. `admin_init` and `upgrader_process_complete` handle upgrades. `DbInstaller` loads `AdvisoryLockName` directly because `upgrader_process_complete` can execute through the previous version's autoloader, which does not know classes added in a later release. The `paycrypto_me_db_health_check` transient throttles missing-table checks. Checkout may precede the upgrade, so the payment path checks `DbInstaller::is_current()` before relying on new structure. Run `dbDelta()`, then imperative migrations. Store the version only after all postconditions hold. Inspect `paycrypto_me_db_activation_errors` and the `paycrypto_me_db_upgrade_retry` transient when testing failures, waiting and recovery.
 
 `AdvisoryLockName` uses the selected database, operation, physical table and, for derivation, wallet ID. In `finally`, the caller releases the same name it acquired. A timeout indicates contention. Diagnose SQL errors and invalid identities separately. Cover shared tables, different prefixes and databases, independent wallets with the same numeric ID and blog switching. Drain workers before the [transition from 0.6.0](GUIDE-RELEASE.md#installation-and-derivation-lock-transition-after-060).
+
+## Managed xpub allocation
+
+The wallet lock covers reading the highest reserved index across all statuses and inserting the next row. An empty wallet starts at 0. A failed maximum lookup aborts allocation. A maximum of `2_147_483_647` or higher exhausts the non-hardened range before any addition or insert. An order with a recorded address can still reuse it after exhaustion.
+
+With `DbInstaller::DB_VERSION = '3'`, new reservations default to `allocated`. If exact derivation confirms that the terminal child at `0/<index>` is invalid, checkout calls `mark_derivation_index_invalid()` on its wallet and index, changing the status to `invalid_terminal`. The reservation is already committed. If the status update fails, checkout stops and keeps that row. Each retry reserves under the wallet lock again because another checkout may already own the next index. Only a successful derivation supplies the index and address for the transaction row. The unique order key resolves competing inserts for one order.
+
+Before the upgrade hook completes, `DbInstaller::is_current()` is false. Checkout omits status reads and writes. Keeping a confirmed invalid reservation still advances the wallet, and checkout can release an unused reservation after a transient failure. The v3 upgrade gives every existing row the default `allocated`. Historical unused rows cannot reliably identify earlier skips because a crash could also have left a reservation without a payment. Preserve the index table with payment history during backup and recovery. An explicit index reset discards this history.
+
+Only WooCommerce managed allocation retries. `MAX_TERMINAL_DERIVATION_ATTEMPTS = 5` limits a single checkout to five reservations, strictly below the BIP-44 gap limit of 20. If all five terminal children are invalid, checkout fails with a plugin exception and retains all five. An invalid final non-hardened index ends the attempt immediately. Wallet recovery must still account for gaps across requests. An invalid intermediate external-chain child at `0` affects every terminal index for that account and requires a valid account configuration. In that case, or after a dependency or payment write failure, checkout releases its unused reservation. On v3, the delete matches only `allocated` rows. A released highest index is eligible for retry, while an index below another reservation stays unused.
+
+`ReserveDerivationConcurrencyTest` covers order reuse, transient failure and consecutive invalid children at `0/0` and `0/1` followed by success at `0/2` in one checkout. `InvalidChildAllocationTest` interleaves a second MySQL connection and checks the persisted reservations on a fresh schema and across the v2 upgrade.
 
 ## Observed dbDelta behavior
 

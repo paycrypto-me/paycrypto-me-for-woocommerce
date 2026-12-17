@@ -12,10 +12,15 @@
 
 namespace PayCryptoMe\WooCommerce;
 
+use BitWasp\Bitcoin\Network\NetworkInterface;
+
 \defined('ABSPATH') || exit;
 
 class BitcoinPaymentProcessor extends AbstractPaymentProcessor
 {
+    /** Bound one checkout's consecutive reservations well below the BIP-44 gap limit of 20. */
+    private const MAX_TERMINAL_DERIVATION_ATTEMPTS = 5;
+
     private BitcoinAddressService $bitcoin_address_service;
     private PayCryptoMeDBStatementsService $db;
 
@@ -97,7 +102,7 @@ class BitcoinPaymentProcessor extends AbstractPaymentProcessor
         return apply_filters('paycryptome_bitcoin_payment_data', $payment_data, $order, $this->gateway);
     }
 
-    private function resolve_bitcoin_network($network): \BitWasp\Bitcoin\Network\NetworkInterface
+    private function resolve_bitcoin_network($network): NetworkInterface
     {
         return $network === 'mainnet'
             ? \BitWasp\Bitcoin\Network\NetworkFactory::bitcoin()
@@ -193,54 +198,79 @@ class BitcoinPaymentProcessor extends AbstractPaymentProcessor
             );
         }
 
-        $derivation_index = (int) $this->db->reserve_derivation_index_for_wallet((int) $wallet_xpub_id);
+        $order_id = (int) $order->get_id();
+        [$payment_address, $derivation_index] = $this->reserve_and_derive_address($wallet_xpub_id, $xPub, $bitcoin_network, $order_id);
 
-        // Derivation + persistence run in the same try/catch as the reservation above so that
-        // ANY failure in between (missing GMP, invalid xpub, a write failure) releases the
-        // index instead of burning it — see release_derivation_index() docblock.
         try {
-            $gateway = $this->gateway;
-            $payment_address = $this->bitcoin_address_service->generate_address_from_xPub(
-                $xPub,
-                $derivation_index,
-                $bitcoin_network,
-                null,
-                static function (string $msg, string $level) use ($gateway): void {
-                    $gateway->register_paycrypto_me_log($msg, $level);
-                }
-            );
+            if ($this->db->insert_address($order_id, $derivation_index, $payment_address, $wallet_xpub_id)) {
+                return [$payment_address, $derivation_index];
+            }
 
-            $inserted = $this->db->insert_address((int) $order->get_id(), $derivation_index, $payment_address, $wallet_xpub_id);
-
-            if ($inserted === false) {
-                if ($existing = $this->existing_row_after_insert_conflict($order)) {
-                    $this->db->release_derivation_index($wallet_xpub_id, $derivation_index);
-
-                    return [$existing['payment_address'], $existing['derivation_index']];
-                }
-
+            $existing = $this->existing_row_after_insert_conflict($order);
+            if (!$existing) {
                 throw new PayCryptoMeException(
-                    \sprintf('Failed to persist generated address for order #%s', esc_html( (string) $order->get_id() ))
+                    \sprintf('Failed to persist generated address for order #%s', esc_html( (string) $order_id ))
                 );
             }
-        } catch (\Throwable $e) {
-            $this->db->release_derivation_index($wallet_xpub_id, $derivation_index);
-
-            $this->gateway->register_paycrypto_me_log(
-                \sprintf(
-                    'Released derivation index %d for wallet #%d after failure for order #%s: %s',
-                    $derivation_index,
-                    $wallet_xpub_id,
-                    $order->get_id(),
-                    esc_html( wp_strip_all_tags( $e->getMessage() ) )
-                ),
-                'error'
-            );
-
-            throw $e;
+        } catch (\Throwable $error) {
+            $this->release_after_failure($wallet_xpub_id, $derivation_index, $order_id, $error);
+            throw $error;
         }
 
-        return [$payment_address, $derivation_index];
+        // A competing order submission owns the winning row. Only refund our unused reservation.
+        $winning_wallet = (int) ($existing['wallet_xpubkeys_id'] ?? 0);
+        if ($winning_wallet !== $wallet_xpub_id || (int) $existing['derivation_index'] !== $derivation_index) {
+            $this->db->release_derivation_index($wallet_xpub_id, $derivation_index);
+        }
+        return [$existing['payment_address'], $existing['derivation_index']];
+    }
+
+    private function reserve_and_derive_address(int $wallet_id, string $xpub, NetworkInterface $network, int $order_id): array
+    {
+        $logger = fn($message, $level) => $this->gateway->register_paycrypto_me_log($message, $level);
+        for ($attempt = 1; ; ++$attempt) {
+            $index = (int) $this->db->reserve_derivation_index_for_wallet($wallet_id);
+            try {
+                $address = $this->bitcoin_address_service->generate_address_from_xPub($xpub, $index, $network, null, $logger);
+                return [$address, $index];
+            } catch (InvalidTerminalChildException $error) {
+                if (!$this->db->mark_derivation_index_invalid($wallet_id, $index)) {
+                    // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is an internal persistence failure; $error is the previous Throwable (arg 3), not rendered output.
+                    throw new PayCryptoMeException('Failed to record the invalid terminal child.', 0, $error);
+                    // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                }
+                $logger(\sprintf('Skipped invalid terminal child 0/%d for wallet #%d.', $index, $wallet_id), 'warning');
+                if ($index === BitcoinAddressService::MAX_NON_HARDENED_INDEX) {
+                    // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- This is an internal exhaustion failure; $error is the previous Throwable (arg 3), not rendered output.
+                    throw new PayCryptoMeException('Wallet has exhausted its non-hardened derivation indexes.', 0, $error);
+                    // phpcs:enable WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                }
+                if ($attempt === self::MAX_TERMINAL_DERIVATION_ATTEMPTS) {
+                    throw $error;
+                }
+            } catch (\Throwable $error) {
+                $this->release_after_failure($wallet_id, $index, $order_id, $error);
+                throw $error;
+            }
+        }
+    }
+
+    private function release_after_failure(int $wallet_id, int $index, int $order_id, \Throwable $error): void
+    {
+        $released = $this->db->release_derivation_index($wallet_id, $index);
+        $this->gateway->register_paycrypto_me_log(
+            \sprintf(
+                '%s derivation index %d for wallet #%d after failure for order #%d: %s',
+                // release_derivation_index() reports query success, not affected rows: a v3
+                // reservation already marked invalid_terminal yields 0 without an error.
+                $released ? 'Attempted to release' : 'Failed to release',
+                $index,
+                $wallet_id,
+                $order_id,
+                esc_html(wp_strip_all_tags($error->getMessage()))
+            ),
+            'error'
+        );
     }
 
     private function build_payment_uri(\WC_Order $order, string $payment_address, $crypto_amount): string

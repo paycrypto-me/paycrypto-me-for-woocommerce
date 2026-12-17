@@ -195,6 +195,10 @@ class DbInstallerTest extends TestCase
         $GLOBALS['__options']['paycrypto_me_db_version'] = '0';
         $this->assertFalse(DbInstaller::is_current());
 
+        $GLOBALS['__options'][DbInstaller::VERSION_OPTION] = '2';
+        $this->assertFalse(DbInstaller::is_current(), 'Version 2 has no derivation status column');
+        $this->assertSame('3', DbInstaller::DB_VERSION);
+
         $GLOBALS['__options']['paycrypto_me_db_version'] = DbInstaller::DB_VERSION;
         $this->assertTrue(DbInstaller::is_current());
 
@@ -336,6 +340,31 @@ class DbInstallerTest extends TestCase
         $method = new \ReflectionMethod(DbInstaller::class, 'activate');
 
         $this->assertSame(0, $method->getNumberOfParameters());
+    }
+
+    public function test_installer_loads_lock_identity_without_the_new_autoloader()
+    {
+        // Regression guard: a WP-CLI update from an older release can load this file through the
+        // previous version's autoloader, which does not know classes added later. A schema bump
+        // runs install() in that process, so the lock identity must not depend on that autoloader.
+        $file = (new \ReflectionClass(DbInstaller::class))->getFileName();
+        $name = 'PayCryptoMe\\WooCommerce\\AdvisoryLockName';
+        $code = 'define("ABSPATH", "/var/www/html/"); require ' . var_export($file, true)
+            . '; echo class_exists(' . var_export($name, true) . ', false) ? "loaded" : "missing";';
+        $pipes = [];
+        $process = proc_open(
+            [PHP_BINARY, '-r', $code],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+        $this->assertIsResource($process);
+        fclose($pipes[0]);
+        $output = stream_get_contents($pipes[1]);
+        $error = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $this->assertSame(0, proc_close($process), $output . $error);
+        $this->assertSame('loaded', $output, $output . $error);
     }
 
     public function test_maybe_upgrade_force_installs_when_a_declared_table_is_missing()

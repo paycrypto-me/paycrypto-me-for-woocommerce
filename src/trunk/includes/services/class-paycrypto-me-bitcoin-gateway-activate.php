@@ -61,6 +61,7 @@ class PayCryptoMeBitcoinGatewayActivate
         $sql = "CREATE TABLE $indexes_table (
             derivation_index BIGINT(20) UNSIGNED NOT NULL,
             wallet_xpubkeys_id BIGINT(20) UNSIGNED NOT NULL,
+            status VARCHAR(32) NOT NULL DEFAULT 'allocated',
             PRIMARY KEY (derivation_index, wallet_xpubkeys_id)
         ) $charset_collate;";
 

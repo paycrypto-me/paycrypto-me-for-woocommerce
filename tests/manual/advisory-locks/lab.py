@@ -121,15 +121,16 @@ def held(site, kind):
 
 
 def candidate(a, db):
+    expected_schema = wp(a, 'eval', 'echo \\PayCryptoMe\\WooCommerce\\DbInstaller::DB_VERSION;')
     b, url_b = store(db, 'b', 'store_b', 'wp_')
     c, url_c = store(db, 'c', 'store_a', 'other_')
     report = {}
     with held(a, 'install') as signal, ThreadPoolExecutor(2) as pool:
         for site in [b, c]:
             browser('activate', url_b if site == b else url_c)
-            assert json.loads(worker(site, 'verify'))[0] == '2'
+            assert json.loads(worker(site, 'verify'))[0] == expected_schema
         report['parallel_installs'] = list(pool.map(lambda site: json.loads(worker(site, 'install')), [b, c]))
-        assert all(row[0] == '2' and len(row[1]) == 4 for row in report['parallel_installs'])
+        assert all(row[0] == expected_schema and len(row[1]) == 4 for row in report['parallel_installs'])
         report['installer_holder'] = signal
     for index, site in enumerate([a, b, c]):
         assert worker(site, 'setup', index) == '1'

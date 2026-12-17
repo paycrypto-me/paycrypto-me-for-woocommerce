@@ -1,5 +1,6 @@
 <?php
 use PHPUnit\Framework\TestCase;
+use PayCryptoMe\WooCommerce\DbInstaller;
 use PayCryptoMe\WooCommerce\PayCryptoMeDBStatementsService;
 
 // __() fallback lives in tests/_support/wp-helpers.php.
@@ -10,6 +11,9 @@ class FakeWPDB
     public $prefix = 'wp_';
     public $last_query = '';
     public $lock_result = '1';
+    public $maximum = null;
+    public $maximum_read_error = '';
+    public $last_error = '';
     public $release_lock_result = '1';
     public array $lock_queries = [];
     public $release_lock_calls = 0;
@@ -60,7 +64,8 @@ class FakeWPDB
         }
 
         if (stripos($query, 'MAX(derivation_index)') !== false) {
-            return null; // simulate empty set on first reservation
+            $this->last_error = $this->maximum_read_error;
+            return $this->maximum;
         }
 
         if (stripos($query, 'RELEASE_LOCK') !== false) {
@@ -91,11 +96,20 @@ class FakeWPDB
     }
 
     public array $delete_calls = [];
+    public array $update_calls = [];
+    public $update_result = 1;
+    public $delete_result = 1;
+
+    public function update($table, $data, $where, $format, $where_format)
+    {
+        $this->update_calls[] = [$table, $data, $where];
+        return $this->update_result;
+    }
 
     public function delete($table, $where, $where_format = null)
     {
         $this->delete_calls[] = ['table' => $table, 'where' => $where];
-        return 1;
+        return $this->delete_result;
     }
 
     public $query_result = true;
@@ -114,6 +128,12 @@ class PayCryptoMeDBStatementsServiceTest extends TestCase
         global $wpdb;
         $wpdb = new FakeWPDB();
         $GLOBALS['__wp_cache_store'] = [];
+        $GLOBALS['__options'] = [];
+    }
+
+    protected function tearDown(): void
+    {
+        $GLOBALS['__options'] = [];
     }
 
     public function test_insert_wallet_xpubkey_returns_insert_id()
@@ -166,6 +186,39 @@ class PayCryptoMeDBStatementsServiceTest extends TestCase
         $this->assertSame(0, $next, 'First reserved derivation index should be 0');
     }
 
+    public function test_last_non_hardened_index_can_be_reserved()
+    {
+        global $wpdb;
+        $wpdb->maximum = '2147483646';
+        $this->assertSame(2147483647, (new PayCryptoMeDBStatementsService())->reserve_derivation_index_for_wallet(1));
+        $this->assertSame(2147483647, $wpdb->insert_calls[0]['data']['derivation_index']);
+    }
+
+    /** @dataProvider unavailable_maxima */
+    public function test_unavailable_index_frees_lock_without_inserting($maximum, $read_error, $diagnostic)
+    {
+        global $wpdb;
+        $wpdb->maximum = $maximum;
+        $wpdb->maximum_read_error = $read_error;
+        try {
+            (new PayCryptoMeDBStatementsService())->reserve_derivation_index_for_wallet(1);
+            $this->fail('Allocation should have failed.');
+        } catch (RuntimeException $error) {
+            $this->assertStringContainsString($diagnostic, $error->getMessage());
+        }
+        $this->assertSame([], $wpdb->insert_calls);
+        $this->assertSame(1, $wpdb->release_lock_calls);
+    }
+
+    public static function unavailable_maxima(): array
+    {
+        return [
+            'last child consumed' => ['2147483647', '', 'exhausted'],
+            'historical unsigned BIGINT beyond PHP int' => ['18446744073709551615', '', 'exhausted'],
+            'query failure returning SQL NULL' => [null, 'read failed', 'Failed to read'],
+        ];
+    }
+
     public function test_database_lock_error_never_inserts_or_releases()
     {
         global $wpdb;
@@ -180,10 +233,11 @@ class PayCryptoMeDBStatementsServiceTest extends TestCase
         $this->assertSame(0, $wpdb->release_lock_calls);
     }
 
-    public function test_insert_failure_releases_the_exact_acquired_lock()
+    /** @dataProvider failed_reservation_writes */
+    public function test_insert_failure_releases_the_exact_acquired_lock($result)
     {
         global $wpdb;
-        $wpdb->insert_result = false;
+        $wpdb->insert_result = $result;
         try {
             (new PayCryptoMeDBStatementsService())->reserve_derivation_index_for_wallet(1, 7);
             $this->fail('Expected an insert error.');
@@ -192,6 +246,11 @@ class PayCryptoMeDBStatementsServiceTest extends TestCase
         }
         $this->assertSame(1, preg_match('/GET_LOCK\((pcm_w_[a-f0-9]{56}), 7\)/', $wpdb->lock_queries[0], $matches));
         $this->assertSame('SELECT RELEASE_LOCK(' . $matches[1] . ')', $wpdb->lock_queries[1]);
+    }
+
+    public static function failed_reservation_writes(): array
+    {
+        return ['database error' => [false], 'no row inserted' => [0]];
     }
 
     public function test_reserve_derivation_index_for_wallet_ignores_release_lock_failure()
@@ -277,8 +336,11 @@ class PayCryptoMeDBStatementsServiceTest extends TestCase
     public function test_release_derivation_index_deletes_the_reserved_row()
     {
         global $wpdb;
+        $GLOBALS['__options'][DbInstaller::VERSION_OPTION] = '2';
         $svc = new PayCryptoMeDBStatementsService();
 
+        $this->assertTrue($svc->mark_derivation_index_invalid(1, 4));
+        $this->assertSame([], $wpdb->update_calls);
         $result = $svc->release_derivation_index(1, 5);
 
         $this->assertTrue($result);
@@ -287,6 +349,44 @@ class PayCryptoMeDBStatementsServiceTest extends TestCase
             ['derivation_index' => 5, 'wallet_xpubkeys_id' => 1],
             $wpdb->delete_calls[0]['where']
         );
+    }
+
+    public function test_current_schema_marks_and_releases_only_allocated_reservations()
+    {
+        global $wpdb;
+        $GLOBALS['__options'][DbInstaller::VERSION_OPTION] = DbInstaller::DB_VERSION;
+        $svc = new PayCryptoMeDBStatementsService();
+        $table = 'wp_paycrypto_me_bitcoin_derivation_indexes';
+        $where = ['derivation_index' => 5, 'wallet_xpubkeys_id' => 1, 'status' => 'allocated'];
+
+        $this->assertTrue($svc->mark_derivation_index_invalid(1, 5));
+        $this->assertSame([[$table, ['status' => 'invalid_terminal'], $where]], $wpdb->update_calls);
+        $this->assertTrue($svc->release_derivation_index(1, 5));
+        $this->assertSame([['table' => $table, 'where' => $where]], $wpdb->delete_calls);
+    }
+
+    public function test_mark_derivation_index_invalid_suppresses_database_output_and_restores_previous_setting()
+    {
+        global $wpdb;
+        $GLOBALS['__options'][DbInstaller::VERSION_OPTION] = DbInstaller::DB_VERSION;
+        $wpdb->update_result = false;
+        $svc = new PayCryptoMeDBStatementsService();
+
+        $this->assertFalse($svc->mark_derivation_index_invalid(1, 5));
+        $this->assertSame([true, false], $wpdb->suppress_errors_calls);
+        $this->assertFalse($wpdb->suppressing_errors);
+    }
+
+    public function test_release_derivation_index_suppresses_database_output_and_restores_previous_setting()
+    {
+        global $wpdb;
+        $GLOBALS['__options'][DbInstaller::VERSION_OPTION] = DbInstaller::DB_VERSION;
+        $wpdb->delete_result = false;
+        $svc = new PayCryptoMeDBStatementsService();
+
+        $this->assertFalse($svc->release_derivation_index(1, 5));
+        $this->assertSame([true, false], $wpdb->suppress_errors_calls);
+        $this->assertFalse($wpdb->suppressing_errors);
     }
 
     public function test_get_by_order_id_does_not_cache_a_miss()
