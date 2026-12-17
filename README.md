@@ -8,20 +8,20 @@ Accept Bitcoin On-Chain and Lightning Network payments directly in your WooComme
 
 ## Features
 
-- **Bitcoin On-Chain:** derive a unique address for every order from an account-level xPub, yPub, or zPub, or use a fixed receiving address
-- **Bitcoin Lightning:** connect directly to your own BTCPay Server or lnd node
-- **Non-custodial:** your store connects to infrastructure you own and your funds never pass through PayCrypto.Me
-- **Modern checkout support:** compatible with WooCommerce Blocks, classic checkout, and High-Performance Order Storage (HPOS)
-- **Express Payment:** optionally add a one-click “Buy with Bitcoin” button at checkout
-- **Customer-friendly payment details:** QR codes, copy-to-clipboard, and wallet deep links on the Thank You and My Account pages
-- **Merchant tools:** payment details on the admin order screen, connection testing, and WooCommerce debug logs
-- **Internationalized:** includes translations for Brazilian Portuguese, Spanish, French, German, Italian, Russian, and Simplified Chinese
+- **Bitcoin On-Chain:** derive a unique address per order from an account-level xPub, yPub, or zPub, or use a fixed receiving address.
+- **Bitcoin Lightning:** connect directly to your own BTCPay Server or lnd node.
+- **Non-custodial:** your store uses infrastructure you own; funds never pass through PayCrypto.Me.
+- **Modern checkout:** supports WooCommerce Blocks, classic checkout, and High-Performance Order Storage (HPOS).
+- **Express Payment:** optional one-click “Buy with Bitcoin” button at checkout.
+- **Customer payment details:** QR codes, copy-to-clipboard, and wallet deep links on the Thank You and My Account pages.
+- **Merchant tools:** payment details on the admin order screen, connection testing, and WooCommerce debug logs.
+- **Translations:** Brazilian Portuguese, Spanish, French, German, Italian, Russian, and Simplified Chinese.
 
-Bitcoin is currently the only supported cryptocurrency. The free plugin does not automatically confirm payments or convert fiat order totals to BTC/sats; these remain manual workflows.
+Bitcoin is the only supported cryptocurrency. The free plugin does not automatically confirm payments or convert fiat order totals to BTC/sats; these remain manual workflows.
 
 ## Installation
 
-The plugin is available from the official WordPress Plugin Directory:
+Install from the official WordPress Plugin Directory:
 
 1. In WordPress, go to **Plugins → Add New Plugin**.
 2. Search for **PayCrypto.Me for WooCommerce**.
@@ -31,34 +31,31 @@ The plugin is available from the official WordPress Plugin Directory:
 
 You can also [download the plugin from WordPress.org](https://wordpress.org/plugins/paycrypto-me-for-woocommerce/) and upload the ZIP through **Plugins → Add New Plugin → Upload Plugin**.
 
-WooCommerce must be installed and active. The plugin requires WordPress 6.5 or newer and PHP 8.1 or newer. HD address derivation requires the PHP `gmp` extension; a fixed bech32 address can be used without it. QR-code generation requires the PHP `gd` extension.
+WooCommerce must be installed and active. The plugin requires WordPress 6.5+ and PHP 8.1+. HD address derivation requires PHP `gmp`; a fixed bech32 address works without it. QR-code generation requires PHP `gd`.
 
 ## Configuration
 
 ### Bitcoin On-Chain
 
-Add an account-level xPub, yPub, or zPub to derive a fresh receiving address for each order (recommended), or configure a fixed bech32 address. The extended key must represent the account node at BIP32 depth 3 (`m/purpose'/coin_type'/account'`); the plugin derives the external receiving path `0/index` using non-hardened indexes from 0 through 2,147,483,647. Choose the network that matches the key or address.
+Add an account-level xPub, yPub, or zPub to derive a fresh receiving address per order (recommended), or configure a fixed bech32 address. The extended key must be the account node at BIP32 depth 3 (`m/purpose'/coin_type'/account'`); the plugin derives the external path `0/index` using non-hardened indexes from 0 through 2,147,483,647. Choose the network matching the key or address.
 
 ### Bitcoin Lightning
 
-Choose BTCPay Server or lnd REST, enter your node connection details, and use **Test connection** before enabling the gateway. API keys, macaroons, and TLS certificates are sensitive credentials; use least-privilege access and protect your WordPress database and backups.
+Choose BTCPay Server or lnd REST, enter the node connection details, and use **Test connection** before enabling the gateway. API keys, macaroons, and TLS certificates are sensitive credentials; use least-privilege access and protect your WordPress database and backups.
 
-Never enter a wallet seed or private key into this plugin. For the data stored by each gateway, deletion choices and suggested store privacy policy wording, see the [plugin readme](src/trunk/readme.txt).
+Never enter a wallet seed or private key into this plugin. For stored data, deletion choices, and suggested store privacy policy wording, see the [plugin readme](src/trunk/readme.txt).
+
+Enable debug logging in the gateway settings and inspect events under **WooCommerce → Status → Logs**, source `paycrypto_me`.
 
 ## Development
 
-The distributable WordPress plugin lives in `src/trunk`. See the [development workflow](docs/GUIDE-QA.md) for test selection and the [release guide](docs/GUIDE-RELEASE.md) for packaging and publication.
+The distributable WordPress plugin lives in `src/trunk`. Start with the [architecture guide](docs/GUIDE-PLUGIN-ARCHITECTURE.md), then use the [QA guide](docs/GUIDE-QA.md) for tests and the [release guide](docs/GUIDE-RELEASE.md) for packaging and publication.
 
-The Base plugin also exposes a versioned payment-status projection contract for the separate Pro
-add-on. It publishes capability discovery and an atomic, invoice-identified Lightning status
-write-back; confirmation, polling, reconciliation and fiat conversion remain outside this plugin.
-The contract shipped in version 0.3.0 and is covered by the plugin's unit and real-MySQL suites.
-
-Enable logging in the gateway settings and inspect events under **WooCommerce → Status → Logs** using the `paycrypto_me` source.
+The Base plugin exposes a versioned payment-status projection contract for the separate Pro add-on through [extension contracts](docs/GUIDE-EXTENSION-CONTRACTS.md). Since 0.3.0 it publishes capability discovery and an atomic, invoice-identified Lightning status write-back; confirmation, polling, reconciliation, and fiat conversion remain outside this plugin.
 
 ## Contributing
 
-Bug reports, feature requests, and pull requests are welcome through this GitHub repository. Write repository documentation in English. For bug reports and fixes, include reproduction steps and tests where appropriate.
+Bug reports, feature requests, and pull requests are welcome through this GitHub repository. Write repository documentation in English. Include reproduction steps and tests for bug reports and fixes.
 
 ## Support
 
@@ -68,4 +65,4 @@ Bug reports, feature requests, and pull requests are welcome through this GitHub
 
 ## License
 
-Licensed under the GPL-3.0-or-later. See [`LICENSE`](LICENSE) for details.
+Licensed under GPL-3.0-or-later. See [`LICENSE`](LICENSE) for details.
