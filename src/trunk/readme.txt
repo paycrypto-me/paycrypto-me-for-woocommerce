@@ -1,6 +1,6 @@
 === PayCrypto.Me for WooCommerce ===
 Contributors: paycryptome, lucasrosa95
-Tags: woocommerce, payments, crypto, bitcoin, lightning-network
+Tags: bitcoin, woocommerce, crypto, lightning-network, accept-bitcoin
 Donate link: https://paycrypto.me/
 Requires at least: 6.5
 Tested up to: 7.2
@@ -12,19 +12,27 @@ Stable tag: 0.6.3
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
-Self-hosted, non-custodial Bitcoin payments for WooCommerce — On-Chain (HD wallet) and Lightning Network (BTCPay Server or lnd), no middleman.
+Free Bitcoin plugin for WooCommerce: on-chain xPub and Lightning straight to your wallet. 0% commission, no account, no payment telemetry.
 
 == Description ==
 
-PayCrypto.Me for WooCommerce accepts Bitcoin directly into wallets and nodes you control — no custodial processor, third-party API holding funds, or percentage cut.
+PayCrypto.Me for WooCommerce lets your store accept Bitcoin directly into wallets and nodes you control — free to install, 0% plugin commission and no middleman wallet between your customer and your funds.
 
-Two independent, fully self-hosted payment methods:
+- **0% commission, no prepaid balance** — never top up BTC credits to pay the gateway a share of your sales. Network fees still apply.
+- **Your address, never an intermediary's** — on-chain buyers pay addresses derived from your own extended public key (xPub, yPub, zPub) or your chosen receiving address. Funds never pass through a third-party forwarding address.
+- **Free HD wallet derivation included** — derive a fresh address per order from your extended public key in the main free plugin, with PHP GMP enabled. A fixed bech32 address also works without GMP.
+- **Lightning with infrastructure you own** — connect your own BTCPay Server or lnd node via REST API, with a built-in "Test connection" check.
+- **No PayCrypto.Me account and no payment telemetry** — use the plugin without signing up or sending order/payment telemetry to us.
 
-**Bitcoin On-Chain**
-Provide an account-level xPub, yPub, or zPub (or one address) to derive a fresh, never-reused receiving address per order via standard HD derivation. The extended key must be the account node at BIP32 depth 3 (`m/purpose'/coin_type'/account'`); the plugin derives external receiving path `0/index` using non-hardened indexes 0 through 2,147,483,647. Works on mainnet or testnet to rehearse full checkout with worthless test coins before going live.
+[See how it compares and how to get started](https://paycrypto.me/woocommerce) | [Support forum](https://wordpress.org/support/plugin/paycrypto-me-for-woocommerce/)
 
-**Bitcoin Lightning Network**
-Connect directly to your own BTCPay Server or lnd node (REST API, macaroon authentication, optional TLS certificate pinning). Invoices are created and shown in seconds for instant, low-fee payments. A built-in "Test connection" button confirms node reachability before enabling the method.
+= Bitcoin On-Chain =
+
+Provide an account-level xPub, yPub, or zPub (or one address) to derive a fresh receiving address per order via standard HD derivation. The extended key must be the account node at BIP32 depth 3 (`m/purpose'/coin_type'/account'`); the plugin derives external receiving path `0/index` using non-hardened indexes from 0 through 2,147,483,647. Works on mainnet or testnet to rehearse full checkout before going live.
+
+= Bitcoin Lightning Network =
+
+Connect directly to your own BTCPay Server instance or lnd node (REST API, macaroon authentication, optional TLS certificate pinning). Lightning is ideal for smaller payments where on-chain network fees would weigh on the order total. A built-in "Test connection" button confirms node reachability before enabling the method.
 
 = Built for a modern WooCommerce store =
 
@@ -37,15 +45,16 @@ Connect directly to your own BTCPay Server or lnd node (REST API, macaroon authe
 - **Translation-ready** — text domain `paycrypto-me-for-woocommerce`, with complete translations for Portuguese (Brazil), Spanish, French, German, Italian, Russian, and Chinese (Simplified).
 - **Developer-friendly** — before/after payment hooks, filters over invoice arguments sent to BTCPay/lnd, and a filter over final payment data.
 
-= What this plugin intentionally does not do =
+= How order verification and amounts work =
 
-To keep the free plugin simple and auditable, three things are intentionally reserved for an upcoming official Pro add-on that plugs into this base via hooks — no fork or duplicated code:
+The plugin keeps order verification in your hands — no external order-status service or settlement account between your customer and your wallet:
 
-- **Automatic payment confirmation.** Today order status is advanced manually after verifying payment (node or block explorer). Automatic confirmation via BTCPay webhooks / lnd polling is planned for Pro.
-- **On-chain confirmation tracking and transaction history.** The base stores receiving address and derivation context; Pro owns blockchain polling, transaction records, and confirmation-specific data in its own tables.
-- **Fiat → sats conversion.** The base sends order total and currency to BTCPay Server. With lnd it requests an invoice without a fixed amount. Automatic conversion is planned for Pro.
+- **Order status updates:** after checking the payment in your wallet, node or block explorer, update the WooCommerce order manually. Processing and Completed close payment instructions on next page load.
+- **Order records:** the plugin stores the receiving address and derivation context (or Lightning invoice details) for reconciliation. On-chain confirmation polling, transaction-history tables and confirmation-specific tracking are handled by extensions rather than the base plugin.
+- **Amounts and currency conversion:** the base sends order total and currency to BTCPay Server. With lnd it requests an invoice without a fixed amount. Confirm the BTC/sats amount before marking an order paid.
+- **Currency scope:** Bitcoin is the supported cryptocurrency (on-chain and Lightning), keeping the plugin focused and auditable.
 
-Bitcoin is currently the only supported cryptocurrency (on-chain and Lightning), keeping the codebase small and well-tested.
+Need automatic order updates, on-chain tracking or currency conversion for your store's volume? [Share your store's workflow and priorities on our plugin page](https://paycrypto.me/woocommerce) — we use merchant answers to guide development priorities and select pilot participants.
 
 == Installation ==
 
@@ -60,7 +69,7 @@ Notes:
 
 - Enable debug logging in gateway settings and inspect **WooCommerce → Status → Logs** (source `paycrypto_me`).
 - An xPub/yPub/zPub cannot spend funds, but reveals addresses and activity of that wallet account. Treat it as privacy-sensitive financial data; protect WordPress database and backups. BTCPay API keys and lnd macaroons are authentication secrets with stronger privileges: use least-privilege credentials and protect them. Never enter a wallet seed or private key.
-- Only Bitcoin is currently supported (on-chain and Lightning); additional networks may be considered in future updates.
+- Only Bitcoin is supported by the plugin (on-chain and Lightning); choose it when Bitcoin is the asset your store wants to accept.
 - After checking payment in your wallet or node, update the order in WooCommerce. Processing and Completed close payment instructions on next page load; On hold shows the store is reviewing payment; Cancelled and refunded show their recorded outcome. Admin keeps the receiving address or Lightning invoice for reconciliation.
 - An expired Lightning request or failed attempt links to payment for the same order when WooCommerce allows another attempt. Opening order details never creates a new invoice. A refund recorded in WooCommerce describes the store's record and does not send cryptocurrency.
 - **PHP extensions:** address derivation from xPub/yPub/zPub requires `gmp`. Without it, that route is unavailable with an admin notice, but fixed bech32 address (`bc1…`/`tb1…`) still accepts On-Chain payments without the extension (same address per order, worse privacy). Lightning is unaffected. QR generation requires `gd`; if missing, order details still show address/invoice and copy button without the QR image.
@@ -100,7 +109,7 @@ Switch the On-Chain network to testnet and place a test order, or use your Light
 Open WooCommerce → Status → Logs and look for source `paycrypto_me`. WooCommerce manages log retention. Deleting the plugin leaves logs in place by default; select the log checkbox in either gateway's Danger Area and save to remove native WooCommerce logs on deletion.
 
 = Does the order status update automatically once the customer pays? =
-Not in the free plugin — see "What this plugin intentionally does not do". Automatic confirmation is planned for a future Pro add-on.
+You verify the payment in your wallet, node or block explorer and update the order status yourself — see "How order verification and amounts work". If automatic updates are essential for your store, tell us your workflow priorities on [our plugin page](https://paycrypto.me/woocommerce).
 
 = Does the plugin store my wallet's private keys? =
 No. The plugin never asks for or stores a wallet seed or private key. For HD derivation it stores the account-level extended public key (xPub/yPub/zPub or testnet tPub/upub/vpub). An extended public key cannot authorize spending, but can derive public addresses and reveal transaction history, so treat it as privacy-sensitive financial data.
