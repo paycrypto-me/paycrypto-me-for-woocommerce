@@ -25,8 +25,8 @@ msgstr "PayCrypto.Me for WooCommerce"
 
 #. Plugin URI of the plugin
 #: paycrypto-me-for-woocommerce.php
-msgid "https://paycrypto.me/woocommerce/"
-msgstr "https://paycrypto.me/woocommerce/"
+msgid "https://paycrypto.me/woocommerce"
+msgstr "https://paycrypto.me/woocommerce"
 
 #. Description of the plugin
 #: paycrypto-me-for-woocommerce.php
